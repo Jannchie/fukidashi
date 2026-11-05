@@ -155,7 +155,6 @@ function tier(score: number) {
 .dot.weak { background: var(--muted); }
 
 .score {
-  font-family: var(--f-mono);
   font-size: 11px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -165,6 +164,7 @@ function tier(score: number) {
   margin-left: auto;
   font-size: 11px;
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .list {

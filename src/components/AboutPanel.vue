@@ -77,8 +77,8 @@ const state = computed(() => {
   color: var(--muted);
 }
 .val {
-  font-family: var(--f-mono);
   color: var(--ink);
+  font-variant-numeric: tabular-nums;
   user-select: text;
 }
 .err {

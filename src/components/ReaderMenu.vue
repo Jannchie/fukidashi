@@ -114,7 +114,6 @@ onUnmounted(() => {
 .val {
   min-width: 24px;
   text-align: right;
-  font-family: var(--f-mono);
   font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;

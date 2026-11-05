@@ -369,7 +369,6 @@ onMounted(async () => {
   white-space: nowrap;
 }
 .pid {
-  font-family: var(--f-mono);
   font-variant-numeric: tabular-nums;
 }
 .bits {

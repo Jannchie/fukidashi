@@ -204,9 +204,9 @@ function jumpToLatest() {
   align-items: center;
   gap: 10px;
   margin: 6px 0 calc(var(--fs) * 0.8);
-  font-family: var(--f-mono);
   font-size: 11px;
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
   user-select: none;
 }
 .when::before,
