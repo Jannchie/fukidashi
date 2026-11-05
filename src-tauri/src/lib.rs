@@ -75,6 +75,31 @@ fn forget_game(games: State<'_, Games>, path: String) {
     games.forget(&path);
 }
 
+/// 某个游戏的用语集，按编辑框里的写法一行一条
+#[tauri::command]
+fn glossary_text(games: State<'_, Games>, path: String) -> String {
+    let terms = games.find(&path).map(|g| g.glossary).unwrap_or_default();
+    terms.iter().map(games::Term::line).collect::<Vec<_>>().join("\n")
+}
+
+/// 保存用语集；是正连着的游戏就立刻用上。写错的行原样报回去，整份不保存
+#[tauri::command]
+fn set_glossary(
+    games: State<'_, Games>,
+    session: State<'_, Session>,
+    translator: State<'_, Translator>,
+    path: String,
+    text: String,
+) -> Result<usize, String> {
+    let terms = games::parse_glossary(&text)?;
+    let n = terms.len();
+    if session.game_path().is_some_and(|p| games::key(&p) == games::key(&path)) {
+        translator.set_glossary(terms.clone());
+    }
+    games.set_glossary(&path, terms);
+    Ok(n)
+}
+
 #[tauri::command]
 fn set_translator(translator: State<'_, Translator>, config: TranslatorConfig) {
     translator.configure(config);
@@ -137,8 +162,8 @@ pub fn run() {
             let db = app.path().app_data_dir().ok().map(|d| d.join("history.db"));
             app.manage(History::open(db.as_deref()));
             let handle = app.handle().clone();
-            app.manage(Translator::new(app.handle().clone(), move |id, text| {
-                handle.state::<History>().set_translation(id, text)
+            app.manage(Translator::new(app.handle().clone(), move |id, text, model| {
+                handle.state::<History>().set_translation(id, text, model)
             }));
             furigana::warm_up();
             session::watch_games(app.handle().clone());
@@ -155,6 +180,8 @@ pub fn run() {
             pin_thread,
             session_info,
             set_translator,
+            glossary_text,
+            set_glossary,
             list_models,
             list_games,
             history_page,

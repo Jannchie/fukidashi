@@ -300,6 +300,8 @@ export function useFukidashi() {
     pin,
     hasOlder,
     loadOlder,
+    /** 当前游戏（exe 路径）；演示模式和未连接时为 null */
+    game: historyGame,
   }
 }
 

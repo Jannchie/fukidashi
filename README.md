@@ -38,6 +38,18 @@ Fukidashi 实时提取视觉小说中的日文文本，为汉字标注振假名�
 
 本地部署推荐 [Sakura-GalTransl-14B](https://huggingface.co/SakuraLLM/Sakura-GalTransl-14B-v3.8)，Q6_K 量化版本约占用 12 GB 显存。导入 Ollama 后，在翻译设置中选择该模型即可。
 
+也支持 [PLaMo 3 Translate](https://huggingface.co/pfnet/plamo-3-translate-8b-GGUF)，可译成简体中文、繁体中文或英文：
+
+```sh
+ollama pull hf.co/pfnet/plamo-3-translate-8b-GGUF:Q4_K_M
+```
+
+PLaMo 不走 chat 接口：Fukidashi 自己拼它的 PFML3 提示词，发给 `/v1/completions`（llama.cpp、LM Studio）；连的是 Ollama 时改走原生的 `/api/generate`（raw 模式）。PLaMo 会把 `名「台词」` 改写成 `名：“台词”`，Fukidashi 会按原文改回「」。
+
+翻译设置里可以给当前游戏编辑用语集，一行一条 `原词->译词 #备注`，与 GalTransl / LunaTranslator 的写法相同。每句只附带原文里出现的词条，按各模型的格式拼进提示词：Sakura-GalTransl 和 Sakura 用它们的术语表，PLaMo 用 glossary 段（不带备注），其他模型写进系统提示词。
+
+每条译文都记下了出自哪个模型。重新连上游戏时，会取回这个游戏最近几句同一模型的译文作上下文，人名与语气能接上前文。
+
 ## 开发
 
 ```sh

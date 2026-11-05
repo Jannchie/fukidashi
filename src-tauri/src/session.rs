@@ -9,7 +9,7 @@ use crate::model::{Event, HookLine, Sentence};
 use crate::pipeline::Pipeline;
 use crate::proc;
 use crate::source::{self, lunahook::LunaHookSource, Source};
-use crate::translate::Translator;
+use crate::translate::{self, Translator};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
@@ -103,6 +103,11 @@ impl Session {
         self.inner.lock().unwrap().game.as_ref().map(|(pid, _)| *pid)
     }
 
+    /// 当前连着的游戏（exe 路径）
+    pub fn game_path(&self) -> Option<String> {
+        self.inner.lock().unwrap().game.as_ref().map(|(_, path)| path.clone())
+    }
+
     /// 停掉当前正在跑的源（如果有）。返回是否真的停了一个。
     pub fn stop_current(&self) -> bool {
         let mut inner = self.inner.lock().unwrap();
@@ -134,7 +139,16 @@ impl Session {
 pub fn start(app: &AppHandle, src: Box<dyn Source>, game: Option<(u32, String)>, detail: String) {
     let session = app.state::<Session>();
     session.stop_current();
-    app.state::<Translator>().reset();
+    // 翻译接着这个游戏上次的进度：最近几句同一模型的译文作上下文，再带上它的用语集
+    let translator = app.state::<Translator>();
+    let (seed, glossary) = match &game {
+        Some((_, path)) => (
+            app.state::<History>().recent_pairs(path, &translator.model(), translate::HISTORY),
+            app.state::<Games>().find(path).map(|g| g.glossary).unwrap_or_default(),
+        ),
+        None => Default::default(),
+    };
+    translator.reset(seed, glossary);
 
     // 先把这个游戏之前读过的推给前端，新句子接在后面
     let seen = game.as_ref().map(|(_, path)| {

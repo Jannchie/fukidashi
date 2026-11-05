@@ -3,10 +3,43 @@ import { computed, onMounted, ref, watch } from 'vue'
 import Modal from './Modal.vue'
 import { JIcon } from '@jannchie/icons-vue'
 import { IconRefresh } from '@jannchie/icons'
+import { invoke } from '@tauri-apps/api/core'
 import { PRESETS, TARGETS, useTranslator } from '../composables/useTranslator'
+import { useFukidashi } from '../composables/useFukidashi'
 
 const emit = defineEmits<{ close: [] }>()
 const { config, listModels } = useTranslator()
+const { game } = useFukidashi()
+
+// 用语集按游戏分开存；打开时读一次，改动停顿片刻后自动保存
+const glossary = ref('')
+const glossaryNote = ref('')
+const glossaryBad = ref(false)
+let glossaryLoaded = false
+let glossaryTimer: number | undefined
+const gameName = computed(() => game.value?.split(/[\\/]/).pop() ?? '')
+
+async function loadGlossary() {
+  if (!game.value) return
+  glossary.value = await invoke<string>('glossary_text', { path: game.value }).catch(() => '')
+  glossaryLoaded = true
+}
+
+watch(glossary, (text) => {
+  if (!glossaryLoaded || !game.value) return
+  const path = game.value
+  clearTimeout(glossaryTimer)
+  glossaryTimer = window.setTimeout(async () => {
+    try {
+      const n = await invoke<number>('set_glossary', { path, text })
+      glossaryBad.value = false
+      glossaryNote.value = `已保存 ${n} 条`
+    } catch (e) {
+      glossaryBad.value = true
+      glossaryNote.value = `${e}，未保存`
+    }
+  }, 500)
+})
 
 const models = ref<string[]>([])
 const loading = ref(false)
@@ -39,7 +72,10 @@ watch(
   },
 )
 
-onMounted(refresh)
+onMounted(() => {
+  refresh()
+  loadGlossary()
+})
 </script>
 
 <template>
@@ -97,6 +133,16 @@ onMounted(refresh)
     </div>
 
     <div class="field">
+      <div class="label-row">
+        <label for="glossary">用语集</label>
+        <span v-if="gameName" class="game" :title="game ?? ''">{{ gameName }}</span>
+      </div>
+      <textarea id="glossary" v-model="glossary" rows="5" spellcheck="false" :disabled="!game"
+                :placeholder="game ? '一行一条：原词->译词 #备注（备注可省略）\n蓮さん->莲小姐 #女主角\n炬燵堂->暖桌堂' : '连上游戏后可以为它编辑用语集'" />
+      <p v-if="glossaryNote" class="hint" :class="{ bad: glossaryBad }">{{ glossaryNote }}</p>
+    </div>
+
+    <div class="field">
       <label for="key">API Key</label>
       <input id="key" v-model.trim="config.apiKey" type="password" spellcheck="false"
              placeholder="本地服务留空即可" />
@@ -104,8 +150,10 @@ onMounted(refresh)
 
     <p class="hint">
       模型由 Ollama / LM Studio / llama.cpp 等服务运行，Fukidashi 只负责发请求。
-      日译中推荐 Sakura-GalTransl（专为 galgame 训练），Sakura / GalTransl 系列会按模型名自动套用各自的提示词格式。
+      日译中推荐 Sakura-GalTransl（专为 galgame 训练），Sakura / GalTransl / PLaMo 3 Translate 会按模型名自动套用各自的提示词格式。
       上下文句数指每次翻译附带的前文译文句数，用于保持人名与称呼一致；译文中混入前文内容时，可调小或设为 0。
+      重新连上游戏时，会接着用上次同一模型翻过的句子作上下文。
+      用语集按游戏分开保存，每句只附带原文里出现的词条，用来固定人名、称呼和专有名词的译法。
     </p>
   </Modal>
 </template>
@@ -140,5 +188,14 @@ onMounted(refresh)
 
 .bad {
   color: var(--danger);
+}
+
+.game {
+  max-width: 60%;
+  overflow: hidden;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 </style>

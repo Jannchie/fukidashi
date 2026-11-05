@@ -84,6 +84,8 @@ function play(detail: string, game: string | null) {
   timer = window.setInterval(next, 2500)
 }
 
+let glossary = '蓮さん->莲小姐 #女主角\n炬燵堂->暖桌堂'
+
 mockIPC(
   (cmd, args) => {
     switch (cmd) {
@@ -101,6 +103,12 @@ mockIPC(
       case 'history_page': {
         const { before, limit } = args as { before: number | null; limit: number }
         return page(before, limit)
+      }
+      case 'glossary_text': return glossary
+      case 'set_glossary': {
+        // 只模拟保存，不校验格式
+        glossary = (args as { text: string }).text
+        return glossary.split('\n').filter((l) => l.includes('->')).length
       }
       case 'stop':
         clearInterval(timer)

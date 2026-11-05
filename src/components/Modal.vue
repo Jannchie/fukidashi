@@ -135,7 +135,8 @@ footer {
 }
 
 .modal input:not([type="checkbox"]),
-.modal select {
+.modal select,
+.modal textarea {
   flex: 1;
   min-width: 0;
   padding: 7px 10px;
@@ -147,12 +148,18 @@ footer {
   user-select: text;
 }
 .modal input:focus,
-.modal select:focus {
+.modal select:focus,
+.modal textarea:focus {
   outline: none;
   border-color: var(--accent);
 }
-.modal input::placeholder {
+.modal input::placeholder,
+.modal textarea::placeholder {
   color: var(--muted);
+}
+.modal textarea {
+  line-height: 1.6;
+  resize: vertical;
 }
 
 .modal .toggle {

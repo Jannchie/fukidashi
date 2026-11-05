@@ -21,6 +21,60 @@ pub struct Game {
     #[serde(default = "yes")]
     pub auto_attach: bool,
     pub last_played: u64,
+    /// 用语集：人名、称呼、专有名词的固定译法
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub glossary: Vec<Term>,
+}
+
+/// 用语集的一条
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Term {
+    pub source: String,
+    pub target: String,
+    /// 给模型看的补充说明，如「女角色名」；只有 Sakura 系列用得上
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+impl Term {
+    /// `原词->译词 #备注`，GalTransl / LunaTranslator 通用的写法
+    pub fn line(&self) -> String {
+        if self.note.is_empty() {
+            format!("{}->{}", self.source, self.target)
+        } else {
+            format!("{}->{} #{}", self.source, self.target, self.note)
+        }
+    }
+}
+
+/// 一行一条 `原词->译词 #备注` 解析成用语集；空行跳过，写错的行报出行号
+pub fn parse_glossary(text: &str) -> Result<Vec<Term>, String> {
+    let mut terms = vec![];
+    let mut bad = vec![];
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let term = line.split_once("->").and_then(|(source, rest)| {
+            let (target, note) = rest.split_once('#').unwrap_or((rest, ""));
+            let (source, target) = (source.trim(), target.trim());
+            (!source.is_empty() && !target.is_empty()).then(|| Term {
+                source: source.into(),
+                target: target.into(),
+                note: note.trim().into(),
+            })
+        });
+        match term {
+            Some(t) => terms.push(t),
+            None => bad.push((i + 1).to_string()),
+        }
+    }
+    if bad.is_empty() {
+        Ok(terms)
+    } else {
+        Err(format!("第 {} 行不是「原词->译词」的格式", bad.join("、")))
+    }
 }
 
 fn yes() -> bool {
@@ -101,6 +155,7 @@ impl Games {
                 hcode: None,
                 auto_attach: true,
                 last_played: now,
+                glossary: vec![],
             }),
         }
         self.save(&list);
@@ -108,6 +163,10 @@ impl Games {
 
     pub fn set_hcode(&self, path: &str, hcode: Option<String>) {
         self.update(path, |g| g.hcode = hcode);
+    }
+
+    pub fn set_glossary(&self, path: &str, terms: Vec<Term>) {
+        self.update(path, |g| g.glossary = terms);
     }
 
     pub fn set_auto(&self, path: &str, on: bool) {
@@ -142,5 +201,21 @@ mod tests {
         g.forget(r"E:\GAME\a.exe");
         assert!(g.find(r"E:\GAME\a.exe").is_none());
         let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn glossary_round_trips_through_text() {
+        let text = "蓮さん->莲小姐 #女主角\n\n  炬燵堂 -> 暖桌堂  \n";
+        let terms = parse_glossary(text).unwrap();
+        assert_eq!(terms.len(), 2);
+        assert_eq!(terms[0].line(), "蓮さん->莲小姐 #女主角");
+        assert_eq!(terms[1].line(), "炬燵堂->暖桌堂");
+        assert_eq!(parse_glossary("a->b\n只有原词\n->b\nc->d").unwrap_err(), "第 2、3 行不是「原词->译词」的格式");
+    }
+
+    #[test]
+    fn old_games_json_has_no_glossary() {
+        let g: Game = serde_json::from_str(r#"{"path":"a","name":"a","lastPlayed":1}"#).unwrap();
+        assert!(g.glossary.is_empty());
     }
 }

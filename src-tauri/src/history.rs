@@ -60,13 +60,13 @@ impl History {
         Some(db.last_insert_rowid() as u64)
     }
 
-    /// 回填译文。不在库里的 id（演示模式）自然什么也不改
-    pub fn set_translation(&self, id: u64, text: &str) {
+    /// 回填译文，连同出自哪个模型。不在库里的 id（演示模式）自然什么也不改
+    pub fn set_translation(&self, id: u64, text: &str, model: &str) {
         let Some(db) = &self.db else { return };
         let db = db.lock().unwrap();
         let _ = db
-            .prepare_cached("UPDATE lines SET translation = ?1 WHERE id = ?2")
-            .and_then(|mut st| st.execute(params![text, id as i64]));
+            .prepare_cached("UPDATE lines SET translation = ?1, model = ?2 WHERE id = ?3")
+            .and_then(|mut st| st.execute(params![text, model, id as i64]));
     }
 
     /// 取 `before` 之前（不含）最近的 `limit` 句；`before` 为 None 时取最新的。
@@ -113,6 +113,25 @@ impl History {
         v
     }
 
+    /// 这个游戏最近 `limit` 句由 `model` 翻的（原文, 译文），从旧到新。
+    /// 重连后拿来当翻译上下文；只取同一个模型的，免得把别的模型的措辞带进来
+    pub fn recent_pairs(&self, game: &str, model: &str, limit: usize) -> Vec<(String, String)> {
+        let Some(db) = &self.db else { return vec![] };
+        let db = db.lock().unwrap();
+        let mut v: Vec<(String, String)> = db
+            .prepare_cached(
+                "SELECT text, translation FROM lines
+                 WHERE game = ?1 AND model = ?2 AND translation IS NOT NULL ORDER BY id DESC LIMIT ?3",
+            )
+            .and_then(|mut st| {
+                st.query_map(params![game_key(game), model, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.reverse();
+        v
+    }
+
     /// 某个游戏一共记了多少句
     #[cfg(test)]
     fn count(&self, game: &str) -> u64 {
@@ -134,10 +153,16 @@ fn init(c: &Connection) -> rusqlite::Result<()> {
             source      TEXT NOT NULL,
             text        TEXT NOT NULL,
             translation TEXT,
-            at          INTEGER NOT NULL
+            at          INTEGER NOT NULL,
+            model       TEXT
         );
         CREATE INDEX IF NOT EXISTS lines_game ON lines (game, id);",
-    )
+    )?;
+    // 早期的库没有 model 列，补上；那时的译文不知道出自哪个模型，留空
+    if c.prepare("SELECT model FROM lines LIMIT 0").is_err() {
+        c.execute_batch("ALTER TABLE lines ADD COLUMN model TEXT;")?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -149,7 +174,7 @@ mod tests {
         let h = History::memory();
         let ids: Vec<u64> = (0..5).map(|i| h.add(r"E:\G\a.exe", "k", &format!("あ{i}"), i)).map(Option::unwrap).collect();
         h.add(r"E:\G\b.exe", "k", "べつ", 9).unwrap();
-        h.set_translation(ids[4], "啊4");
+        h.set_translation(ids[4], "啊4", "sakura");
 
         let latest = h.page(r"\\?\e:\g\A.EXE", None, 2);
         assert_eq!(latest.sentences.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["あ3", "あ4"]);
@@ -160,6 +185,46 @@ mod tests {
         assert_eq!(older.sentences.len(), 3, "只取这个游戏、只取更早的");
         assert!(!older.more);
         assert_eq!(h.count(r"E:\G\a.exe"), 5);
+    }
+
+    #[test]
+    fn recent_pairs_only_from_the_same_model() {
+        let h = History::memory();
+        for (text, tr, model) in [("一", "1", "sakura"), ("二", "2", "plamo"), ("三", "3", "sakura"), ("四", "", "")] {
+            let id = h.add("g", "k", text, 0).unwrap();
+            if !tr.is_empty() {
+                h.set_translation(id, tr, model);
+            }
+        }
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(h.recent_pairs("g", "sakura", 8), [pair("一", "1"), pair("三", "3")]);
+        assert_eq!(h.recent_pairs("g", "sakura", 1), [pair("三", "3")]);
+        assert!(h.recent_pairs("other", "sakura", 8).is_empty());
+    }
+
+    #[test]
+    fn old_db_gains_model_column() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE lines (id INTEGER PRIMARY KEY AUTOINCREMENT, game TEXT NOT NULL, source TEXT NOT NULL,
+                                 text TEXT NOT NULL, translation TEXT, at INTEGER NOT NULL);
+             INSERT INTO lines (game, source, text, translation, at) VALUES ('g', 'k', 'あ', '啊', 1);",
+        )
+        .unwrap();
+        init(&c).unwrap();
+        init(&c).unwrap(); // 再开一次不能重复加列
+        let h = History { db: Some(Mutex::new(c)) };
+        let id = h.add("g", "k", "い", 2).unwrap();
+        h.set_translation(id, "咿", "plamo-3-translate-8b");
+        let db = h.db.as_ref().unwrap().lock().unwrap();
+        let models: Vec<Option<String>> = db
+            .prepare("SELECT model FROM lines ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(models, [None, Some("plamo-3-translate-8b".into())]);
     }
 
     #[test]
