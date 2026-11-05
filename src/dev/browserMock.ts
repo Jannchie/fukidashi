@@ -94,7 +94,7 @@ mockIPC(
       case 'session_info': return { connected: false, detail: '未连接', game: null }
       case 'plugin:app|version': return '0.1.2'
       case 'plugin:updater|check': return null
-      case 'hook_status': return 'v12.1.2.4'
+      case 'hook_status': return 'v12.1.3.8'
       case 'plugin:window|outer_position': return { x: 100, y: 100 }
       case 'plugin:window|outer_size': return { width: 460, height: 700 }
       case 'list_games': return GAMES
