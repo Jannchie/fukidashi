@@ -8,6 +8,7 @@ use crate::model::Event;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
@@ -31,6 +32,9 @@ pub struct TranslatorConfig {
     pub target: String,
     /// 带上前几句的原文与译文作上下文，保持人名、语气一致
     pub context: usize,
+    /// 边翻译边整理剧情笔记和用语集的通用模型；空着就不整理
+    #[serde(default)]
+    pub summary_model: String,
 }
 
 impl TranslatorConfig {
@@ -40,15 +44,31 @@ impl TranslatorConfig {
     }
 }
 
+/// 当前游戏的翻译资料
+#[derive(Debug, Clone, Default)]
+pub struct GameNotes {
+    /// 游戏 exe 路径；演示模式为 None，不整理
+    pub game: Option<String>,
+    pub glossary: Vec<Term>,
+    /// 剧情笔记：人物、关系、剧情概要
+    pub notes: String,
+}
+
+/// 后台整理完一次：（游戏, 新笔记, 新词条）落盘，返回合并后的整张用语集
+type OnSummary = Arc<dyn Fn(&str, &str, Vec<Term>) -> Vec<Term> + Send + Sync>;
+
 pub struct Translator {
     config: Arc<Mutex<Option<TranslatorConfig>>>,
-    /// 当前游戏的用语集
-    glossary: Arc<Mutex<Vec<Term>>>,
+    notes: Arc<Mutex<GameNotes>>,
     queue: UnboundedSender<Job>,
 }
 
 /// 内存里留的上下文上限，也是重连时最多从历史里取回的句数
 pub const HISTORY: usize = 32;
+/// 每翻这么多句整理一次笔记
+const SUMMARY_EVERY: usize = 30;
+/// 整理用的是通用模型，可能还要先思考，比翻译慢得多
+const SUMMARY_TIMEOUT: Duration = Duration::from_secs(300);
 
 enum Job {
     Line { id: u64, text: String },
@@ -57,13 +77,19 @@ enum Job {
 }
 
 impl Translator {
-    /// `on_done` 在每句译完时调用（id, 译文, 模型名），用来落库
-    pub fn new(app: AppHandle, on_done: impl Fn(u64, &str, &str) + Send + 'static) -> Self {
+    /// `on_done` 在每句译完时调用（id, 译文, 模型名），用来落库；
+    /// `on_summary` 在后台整理完笔记时调用，见 [`OnSummary`]
+    pub fn new(
+        app: AppHandle,
+        on_done: impl Fn(u64, &str, &str) + Send + 'static,
+        on_summary: impl Fn(&str, &str, Vec<Term>) -> Vec<Term> + Send + Sync + 'static,
+    ) -> Self {
         let (tx, rx) = unbounded_channel();
         let config = Arc::new(Mutex::new(None));
-        let glossary = Arc::new(Mutex::new(vec![]));
-        tauri::async_runtime::spawn(worker(app, config.clone(), glossary.clone(), rx, on_done));
-        Self { config, glossary, queue: tx }
+        let notes = Arc::new(Mutex::new(GameNotes::default()));
+        let state = Shared { config: config.clone(), notes: notes.clone(), on_summary: Arc::new(on_summary) };
+        tauri::async_runtime::spawn(worker(app, state, rx, on_done));
+        Self { config, notes, queue: tx }
     }
 
     pub fn configure(&self, cfg: TranslatorConfig) {
@@ -75,8 +101,20 @@ impl Translator {
         self.config.lock().unwrap().as_ref().map(|c| c.model.clone()).unwrap_or_default()
     }
 
-    pub fn set_glossary(&self, terms: Vec<Term>) {
-        *self.glossary.lock().unwrap() = terms;
+    /// 用户改了用语集；不是当前游戏的就不管
+    pub fn set_glossary(&self, game: &str, terms: Vec<Term>) {
+        let mut n = self.notes.lock().unwrap();
+        if n.game.as_deref().is_some_and(|g| same_game(g, game)) {
+            n.glossary = terms;
+        }
+    }
+
+    /// 用户改了剧情笔记；不是当前游戏的就不管
+    pub fn set_notes(&self, game: &str, notes: String) {
+        let mut n = self.notes.lock().unwrap();
+        if n.game.as_deref().is_some_and(|g| same_game(g, game)) {
+            n.notes = notes;
+        }
     }
 
     /// 交给翻译；翻译没开时返回 false
@@ -88,34 +126,43 @@ impl Translator {
         ready
     }
 
-    /// 换游戏：带上这个游戏之前翻过的（原文, 译文）和它的用语集
-    pub fn reset(&self, seed: Vec<(String, String)>, glossary: Vec<Term>) {
-        self.set_glossary(glossary);
+    /// 换游戏：带上这个游戏之前翻过的（原文, 译文）和它的用语集、剧情笔记
+    pub fn reset(&self, seed: Vec<(String, String)>, notes: GameNotes) {
+        *self.notes.lock().unwrap() = notes;
         let _ = self.queue.send(Job::Reset { seed });
     }
 }
 
-async fn worker(
-    app: AppHandle,
+fn same_game(a: &str, b: &str) -> bool {
+    crate::games::key(a) == crate::games::key(b)
+}
+
+/// 翻译线程和后台整理共用的状态
+#[derive(Clone)]
+struct Shared {
     config: Arc<Mutex<Option<TranslatorConfig>>>,
-    glossary: Arc<Mutex<Vec<Term>>>,
-    mut rx: UnboundedReceiver<Job>,
-    on_done: impl Fn(u64, &str, &str),
-) {
+    notes: Arc<Mutex<GameNotes>>,
+    on_summary: OnSummary,
+}
+
+async fn worker(app: AppHandle, state: Shared, mut rx: UnboundedReceiver<Job>, on_done: impl Fn(u64, &str, &str)) {
     let client = reqwest::Client::builder().timeout(TIMEOUT).build().expect("HTTP 客户端");
     let mut history: VecDeque<(String, String)> = VecDeque::new();
     let mut pending: VecDeque<(u64, String)> = VecDeque::new();
+    // 上次整理以来译了几句；同一时间只跑一次整理
+    let mut since_summary = 0;
+    let summarizing = Arc::new(AtomicBool::new(false));
 
     loop {
         // 一次把积压的都取出来，再决定翻哪些
         if pending.is_empty() {
             match rx.recv().await {
-                Some(job) => apply(job, &mut pending, &mut history),
+                Some(job) => apply(job, &mut pending, &mut history, &mut since_summary),
                 None => return,
             }
         }
         while let Ok(job) = rx.try_recv() {
-            apply(job, &mut pending, &mut history);
+            apply(job, &mut pending, &mut history, &mut since_summary);
         }
         while pending.len() > MAX_PENDING {
             let (id, _) = pending.pop_front().unwrap();
@@ -123,15 +170,18 @@ async fn worker(
         }
         let Some((id, text)) = pending.pop_front() else { continue };
 
-        let Some(cfg) = config.lock().unwrap().clone().filter(TranslatorConfig::ready) else { continue };
+        let Some(cfg) = state.config.lock().unwrap().clone().filter(TranslatorConfig::ready) else { continue };
         let skip = history.len().saturating_sub(cfg.context);
         let ctx: Vec<_> = history.iter().skip(skip).cloned().collect();
-        // 只带这句里出现的词条：整张表都塞进去会稀释注意力，也让提示词越来越长
-        let terms: Vec<Term> =
-            glossary.lock().unwrap().iter().filter(|t| text.contains(&t.source)).cloned().collect();
+        let (terms, notes) = {
+            let n = state.notes.lock().unwrap();
+            // 只带这句里出现的词条：整张表都塞进去会稀释注意力，也让提示词越来越长
+            let terms: Vec<Term> = n.glossary.iter().filter(|t| text.contains(&t.source)).cloned().collect();
+            (terms, n.notes.clone())
+        };
 
         let partial = |so_far: &str| emit(&app, id, Some(so_far.to_string()), None, false);
-        match translate(&client, &cfg, &ctx, &terms, &text, partial).await {
+        match translate(&client, &cfg, &ctx, &terms, &notes, &text, partial).await {
             Ok(out) => {
                 history.push_back((text, out.clone()));
                 while history.len() > HISTORY {
@@ -139,20 +189,152 @@ async fn worker(
                 }
                 on_done(id, &out, &cfg.model);
                 emit(&app, id, Some(out), None, true);
+
+                since_summary += 1;
+                if since_summary >= SUMMARY_EVERY
+                    && !cfg.summary_model.is_empty()
+                    && !summarizing.swap(true, Ordering::SeqCst)
+                {
+                    since_summary = 0;
+                    let recent: Vec<_> = history.iter().skip(history.len().saturating_sub(SUMMARY_EVERY)).cloned().collect();
+                    let (app, state, cfg, busy) = (app.clone(), state.clone(), cfg.clone(), summarizing.clone());
+                    tauri::async_runtime::spawn(async move {
+                        update_notes(&app, &state, &cfg, &recent).await;
+                        busy.store(false, Ordering::SeqCst);
+                    });
+                }
             }
             Err(e) => emit(&app, id, None, Some(e), true),
         }
     }
 }
 
-fn apply(job: Job, pending: &mut VecDeque<(u64, String)>, history: &mut VecDeque<(String, String)>) {
+fn apply(
+    job: Job,
+    pending: &mut VecDeque<(u64, String)>,
+    history: &mut VecDeque<(String, String)>,
+    since_summary: &mut usize,
+) {
     match job {
         Job::Line { id, text } => pending.push_back((id, text)),
         Job::Reset { seed } => {
             pending.clear();
             *history = seed.into();
+            *since_summary = 0;
         }
     }
+}
+
+/// 后台整理一次：用摘要模型把最近的台词并进剧情笔记，顺带挑出新的人名、专有名词补进用语集
+async fn update_notes(app: &AppHandle, state: &Shared, cfg: &TranslatorConfig, recent: &[(String, String)]) {
+    let before = state.notes.lock().unwrap().clone();
+    let Some(game) = before.game.clone() else { return };
+    let t = std::time::Instant::now();
+    let result = summarize(cfg, &before, recent).await;
+    let (notes, terms) = match result {
+        Ok(r) => r,
+        Err(e) => {
+            println!("[rust] 整理剧情笔记失败: {e}");
+            return;
+        }
+    };
+    {
+        // 整理期间换了游戏，或用户自己改过笔记：这次的结果作废，用户写的优先
+        let mut cur = state.notes.lock().unwrap();
+        if cur.game != before.game || cur.notes != before.notes {
+            return;
+        }
+        cur.notes = notes.clone();
+    }
+    println!("[rust] 剧情笔记已更新（{} 字，新词条 {} 条，{:?}）", notes.chars().count(), terms.len(), t.elapsed());
+    let merged = (state.on_summary)(&game, &notes, terms);
+    {
+        let mut cur = state.notes.lock().unwrap();
+        if cur.game == before.game {
+            cur.glossary = merged;
+        }
+    }
+    let _ = app.emit(crate::EVENT, Event::Notes { game });
+}
+
+/// 整理用的提示词：旧笔记、已有词条、最近的台词 → JSON 格式的新笔记和新词条
+fn summary_messages(cfg: &TranslatorConfig, prev: &GameNotes, recent: &[(String, String)]) -> Vec<Value> {
+    let target = &cfg.target;
+    let system = format!(
+        "你在协助翻译一部日本视觉小说（galgame）。根据已有的剧情笔记和最近的台词，更新剧情笔记，并整理需要统一译法的用语。\n\
+         只输出一个 JSON 对象，格式为：{{\"notes\": \"…\", \"terms\": [{{\"source\": \"日文原词\", \"target\": \"译法\", \"note\": \"说明\"}}]}}\n\
+         notes：用{target}写，不超过 400 字，分三部分：登场人物（性别、身份、彼此关系、互相怎么称呼）、到目前为止的剧情概要、当前场景（谁在场、谁在对谁说话）。\
+         保留旧笔记里仍然成立的内容，与新台词矛盾时以新台词为准。没有把握的事不要写。\n\
+         terms：只列最近台词里出现、且不在已有用语中的人名、地名、组织名、作品名等专有名词，以及「〜くん」「〜さん」这类固定称呼，\
+         target 是译成{target}的统一译法，note 写性别或身份（如「女，主角的同学」）。普通词语不要列，最多 10 条，没有就给空数组。"
+    );
+    let existing = if prev.glossary.is_empty() { "（无）".to_string() } else { glossary_lines(&prev.glossary) };
+    let lines: Vec<String> = recent.iter().map(|(src, dst)| format!("{src}\n→ {dst}")).collect();
+    let user = format!(
+        "已有剧情笔记：\n{}\n\n已有用语：\n{existing}\n\n最近的台词（日文原文 → 译文）：\n{}",
+        if prev.notes.trim().is_empty() { "（无）" } else { prev.notes.trim() },
+        lines.join("\n")
+    );
+    vec![json!({ "role": "system", "content": system }), json!({ "role": "user", "content": user })]
+}
+
+async fn summarize(
+    cfg: &TranslatorConfig,
+    prev: &GameNotes,
+    recent: &[(String, String)],
+) -> Result<(String, Vec<Term>), String> {
+    let client = reqwest::Client::builder().timeout(SUMMARY_TIMEOUT).build().map_err(|e| e.to_string())?;
+    let body = json!({
+        "model": cfg.summary_model,
+        "messages": summary_messages(cfg, prev, recent),
+        "temperature": 0.3,
+        "response_format": { "type": "json_object" },
+        "stream": false,
+    });
+    let resp = post(&client, cfg, endpoint(&cfg.base_url, "chat/completions"), &body).await?;
+    let v: Value = resp.json().await.map_err(|e| format!("响应不是 JSON：{e}"))?;
+    let content = v.pointer("/choices/0/message/content").and_then(Value::as_str).ok_or("响应里没有内容")?;
+    parse_summary(content, recent)
+}
+
+/// 解析摘要模型的输出。词条只收原文里真出现过的，免得模型凭空编出人名
+fn parse_summary(content: &str, recent: &[(String, String)]) -> Result<(String, Vec<Term>), String> {
+    #[derive(Deserialize)]
+    struct Out {
+        notes: String,
+        #[serde(default)]
+        terms: Vec<Term>,
+    }
+    let s = strip_think(content);
+    let json = match (s.find('{'), s.rfind('}')) {
+        (Some(a), Some(b)) if a < b => &s[a..=b],
+        _ => return Err("输出里没有 JSON".into()),
+    };
+    let out: Out = serde_json::from_str(json).map_err(|e| format!("输出不是约定的格式：{e}"))?;
+    let notes = out.notes.trim().to_string();
+    if notes.is_empty() {
+        return Err("笔记是空的".into());
+    }
+    let mut terms: Vec<Term> = vec![];
+    for t in out.terms {
+        let t = Term { source: t.source.trim().into(), target: t.target.trim().into(), note: t.note.trim().into() };
+        let seen = recent.iter().any(|(src, _)| src.contains(&t.source));
+        let fine = looks_like_name(&t.source) && !t.target.is_empty() && !t.source.contains("->") && !t.target.contains("->");
+        if seen && fine && !terms.iter().any(|x| x.source == t.source) {
+            terms.push(t);
+        }
+    }
+    terms.truncate(10);
+    Ok((notes, terms))
+}
+
+/// 自动词条只收名字一类。小模型常把「いいっ」「しちゃったね」这种普通说法也列进来，
+/// 一旦进了用语集就会被硬套（实测把「だから……いいっ」译成了「所以……好棒」）。
+/// 去掉称呼后缀，剩下的部分不能再有平假名。
+fn looks_like_name(s: &str) -> bool {
+    const SUFFIX: [&str; 9] = ["さん", "くん", "ちゃん", "さま", "様", "君", "先輩", "せんぱい", "先生"];
+    let base = SUFFIX.iter().find_map(|x| s.strip_suffix(x)).unwrap_or(s);
+    !base.is_empty() && !base.chars().any(|c| ('\u{3041}'..='\u{3096}').contains(&c))
 }
 
 fn emit(app: &AppHandle, id: u64, text: Option<String>, error: Option<String>, done: bool) {
@@ -228,12 +410,16 @@ const PLAMO_STOP: [&str; 2] = ["<|plamo:tag|>", "<|plamo:bos|>"];
 
 /// PLaMo 3 Translate 的 PFML3 提示词，与官方 chat_template.jinja 的输出一致（BOS 由服务端加）：
 /// 前文以「原文、译文」对依次排在前面，最后是待翻译的原文和空的译文段。
-fn pfml(ctx: &[(String, String)], terms: &[Term], text: &str, lang: &str) -> String {
+fn pfml(ctx: &[(String, String)], terms: &[Term], notes: &str, text: &str, lang: &str) -> String {
     const TAG: &str = "<|plamo:tag|>";
     // 游戏文本里不会真有这种标记，以防万一去掉，免得打乱格式
     let input = |s: &str| format!("{TAG}input<|plamo:key|>lang<|plamo:val|>ja<|plamo:msg|>{}", s.replace("<|plamo:", ""));
     let output = format!("{TAG}output<|plamo:key|>lang<|plamo:val|>{lang}<|plamo:msg|>");
     let mut p = format!("{TAG}dataset<|plamo:msg|>translation");
+    // 剧情笔记放进 context 段：官方模板里给参考资料的位置，紧跟在开头
+    if !notes.trim().is_empty() {
+        p += &format!("{TAG}context<|plamo:msg|>{}", notes.trim().replace("<|plamo:", ""));
+    }
     for (src, dst) in ctx {
         p += &input(src);
         p += &output;
@@ -256,7 +442,8 @@ fn glossary_lines(terms: &[Term]) -> String {
     terms.iter().map(Term::line).collect::<Vec<_>>().join("\n")
 }
 
-fn messages(cfg: &TranslatorConfig, ctx: &[(String, String)], terms: &[Term], text: &str) -> Vec<Value> {
+/// `notes` 只给通用模型：Sakura 系列的提示词是训练时定死的，塞进别的内容反而会拖累质量
+fn messages(cfg: &TranslatorConfig, ctx: &[(String, String)], terms: &[Term], notes: &str, text: &str) -> Vec<Value> {
     let system = |s: &str| json!({ "role": "system", "content": s });
     let user = |s: String| json!({ "role": "user", "content": s });
 
@@ -314,6 +501,9 @@ fn messages(cfg: &TranslatorConfig, ctx: &[(String, String)], terms: &[Term], te
                 "你是视觉小说的翻译。把用户给出的日文台词翻译成{}。                 保持人名、称呼与前文一致，保留说话人的语气，「」等引号原样保留。                 只输出译文本身，不要解释、不要注音、不要加引号以外的任何内容。",
                 cfg.target
             );
+            if !notes.trim().is_empty() {
+                sys += &format!("\n剧情笔记（供参考，判断说话人、人称与语气）：\n{}", notes.trim());
+            }
             if !terms.is_empty() {
                 sys += &format!("\n以下用语必须按指定译法翻译（原文->译文 #备注）：\n{}", glossary_lines(terms));
             }
@@ -341,6 +531,7 @@ async fn translate(
     cfg: &TranslatorConfig,
     ctx: &[(String, String)],
     terms: &[Term],
+    notes: &str,
     text: &str,
     on_partial: impl Fn(&str),
 ) -> Result<String, String> {
@@ -348,7 +539,7 @@ async fn translate(
     let (temperature, top_p) = template.sampling();
     let mut resp = match template {
         Template::Plamo { lang } => {
-            let prompt = pfml(ctx, terms, text, lang);
+            let prompt = pfml(ctx, terms, notes, text, lang);
             // llama.cpp / LM Studio：OpenAI 兼容的 completions 接口原样接收提示词
             let openai = json!({
                 "model": cfg.model,
@@ -377,7 +568,7 @@ async fn translate(
         _ => {
             let body = json!({
                 "model": cfg.model,
-                "messages": messages(cfg, ctx, terms, text),
+                "messages": messages(cfg, ctx, terms, notes, text),
                 "temperature": temperature,
                 "top_p": top_p,
                 "stream": true,
@@ -550,6 +741,44 @@ mod tests {
             api_key: String::new(),
             target: "简体中文".into(),
             context: 2,
+            summary_model: String::new(),
+        }
+    }
+
+    #[test]
+    fn notes_go_to_plamo_context_and_generic_system_only() {
+        let p = pfml(&[], &[], "蓮：女，主角", "こんにちは", "zh-hans");
+        assert!(p.starts_with("<|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>context<|plamo:msg|>蓮：女，主角<|plamo:tag|>input"));
+        let generic = messages(&cfg("qwen3:14b"), &[], &[], "蓮：女，主角", "こんにちは");
+        assert!(generic[0]["content"].as_str().unwrap().contains("蓮：女，主角"));
+        let sakura = messages(&cfg("sakura-galtransl-14b-v3.8"), &[], &[], "蓮：女，主角", "こんにちは");
+        assert!(!sakura.iter().any(|m| m["content"].as_str().unwrap().contains("蓮：女")));
+    }
+
+    #[test]
+    fn summary_output_is_parsed_and_terms_checked_against_source() {
+        let recent = vec![("蓮「千明さん」".to_string(), "莲「千明先生」".to_string())];
+        let out = r#"<think>嗯</think>```json
+{"notes": " 蓮：女。 ", "terms": [
+  {"source": "千明さん", "target": "千明先生", "note": "男，主角"},
+  {"source": "忍", "target": "忍"},
+  {"source": "", "target": "x"}
+]}
+```"#;
+        let (notes, terms) = parse_summary(out, &recent).unwrap();
+        assert_eq!(notes, "蓮：女。");
+        assert_eq!(terms.len(), 1, "原文里没出现的「忍」和空词条都不要");
+        assert_eq!(terms[0].line(), "千明さん->千明先生 #男，主角");
+        assert!(parse_summary("没有 JSON", &recent).is_err());
+    }
+
+    #[test]
+    fn auto_terms_are_names_only() {
+        for name in ["誠くん", "乙女ちゃん", "西園寺さん", "桂", "炬燵堂", "エリカ"] {
+            assert!(looks_like_name(name), "{name}");
+        }
+        for word in ["いいっ", "しちゃったね", "痛いよな", "平気か", "くん"] {
+            assert!(!looks_like_name(word), "{word}");
         }
     }
 
@@ -579,13 +808,13 @@ mod tests {
     #[test]
     fn galtransl_glossary_follows_model_card() {
         let ctx = vec![("おはよう".into(), "早上好".into())];
-        let m = messages(&cfg("sakura-galtransl-14b-v3.8"), &ctx, &terms(), "蓮さんと炬燵堂へ");
+        let m = messages(&cfg("sakura-galtransl-14b-v3.8"), &ctx, &terms(), "", "蓮さんと炬燵堂へ");
         assert_eq!(
             m[1]["content"],
             "历史翻译：早上好\n\n参考以下术语表（可为空，格式为src->dst #备注）：\n蓮さん->莲小姐 #女主角\n炬燵堂->暖桌堂\n\
              根据以上术语表的对应关系和备注，结合历史剧情和上下文，将下面的文本从日文翻译成简体中文：\n蓮さんと炬燵堂へ"
         );
-        let m = messages(&cfg("sakura-galtransl-14b-v3.8"), &[], &terms()[1..], "炬燵堂");
+        let m = messages(&cfg("sakura-galtransl-14b-v3.8"), &[], &terms()[1..], "", "炬燵堂");
         assert_eq!(
             m[1]["content"],
             "参考以下术语表（可为空，格式为src->dst #备注）：\n炬燵堂->暖桌堂\n根据以上术语表的对应关系和备注，将下面的文本从日文翻译成简体中文：\n炬燵堂"
@@ -594,16 +823,16 @@ mod tests {
 
     #[test]
     fn sakura_and_generic_glossary() {
-        let m = messages(&cfg("sakura-14b-qwen2.5-v1.0"), &[], &terms()[1..], "炬燵堂");
+        let m = messages(&cfg("sakura-14b-qwen2.5-v1.0"), &[], &terms()[1..], "", "炬燵堂");
         assert_eq!(m[1]["content"], "根据以下术语表（可以为空）：\n炬燵堂->暖桌堂\n将下面的日文文本根据对应关系和备注翻译成中文：炬燵堂");
-        let m = messages(&cfg("qwen3:14b"), &[], &terms()[1..], "炬燵堂");
+        let m = messages(&cfg("qwen3:14b"), &[], &terms()[1..], "", "炬燵堂");
         assert!(m[0]["content"].as_str().unwrap().ends_with("\n炬燵堂->暖桌堂"));
     }
 
     #[test]
     fn plamo_glossary_sits_before_the_last_input() {
         let ctx = vec![("おはよう".into(), "早上好".into())];
-        let p = pfml(&ctx, &terms(), "蓮さん", "zh-hans");
+        let p = pfml(&ctx, &terms(), "", "蓮さん", "zh-hans");
         assert!(p.contains(
             "早上好<|plamo:tag|>glossary<|plamo:index|>蓮さん<|plamo:item|>莲小姐\
              <|plamo:index|>炬燵堂<|plamo:item|>暖桌堂<|plamo:tag|>input"
@@ -643,7 +872,7 @@ mod tests {
     fn plamo_prompt_matches_official_template() {
         let ctx = vec![("おはよう".into(), "早上好".into())];
         assert_eq!(
-            pfml(&ctx, &[], "こんにちは", "zh-hans"),
+            pfml(&ctx, &[], "", "こんにちは", "zh-hans"),
             "<|plamo:tag|>dataset<|plamo:msg|>translation\
              <|plamo:tag|>input<|plamo:key|>lang<|plamo:val|>ja<|plamo:msg|>おはよう\
              <|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>zh-hans<|plamo:msg|>早上好\
@@ -672,7 +901,7 @@ mod tests {
     #[test]
     fn context_becomes_alternating_turns() {
         let ctx = vec![("おはよう".into(), "早上好".into())];
-        let m = messages(&cfg("qwen3:14b"), &ctx, &[], "こんにちは");
+        let m = messages(&cfg("qwen3:14b"), &ctx, &[], "", "こんにちは");
         let roles: Vec<_> = m.iter().map(|x| x["role"].as_str().unwrap()).collect();
         assert_eq!(roles, ["system", "user", "assistant", "user"]);
         assert!(m[0]["content"].as_str().unwrap().contains("简体中文"));
@@ -681,7 +910,7 @@ mod tests {
     #[test]
     fn galtransl_puts_history_into_one_user_message() {
         let ctx = vec![("おはよう".into(), "早上好".into()), ("うん".into(), "嗯".into())];
-        let m = messages(&cfg("sakura-galtransl-14b-v3.8"), &ctx, &[], "こんにちは");
+        let m = messages(&cfg("sakura-galtransl-14b-v3.8"), &ctx, &[], "", "こんにちは");
         assert_eq!(m.len(), 2);
         let u = m[1]["content"].as_str().unwrap();
         assert_eq!(u, "历史翻译：早上好
@@ -693,7 +922,7 @@ mod tests {
 
     #[test]
     fn galtransl_without_history_is_just_the_instruction() {
-        let m = messages(&cfg("galtransl-v4-4b"), &[], &[], "こんにちは");
+        let m = messages(&cfg("galtransl-v4-4b"), &[], &[], "", "こんにちは");
         assert_eq!(m[1]["content"], "将下面的文本从日文翻译成简体中文：
 こんにちは");
     }
@@ -703,7 +932,7 @@ mod tests {
         let mut c = cfg("sakura-galtransl-14b-v3.8");
         c.target = "English".into();
         assert_eq!(Template::for_config(&c), Template::Generic);
-        assert!(messages(&c, &[], &[], "こんにちは")[0]["content"].as_str().unwrap().contains("English"));
+        assert!(messages(&c, &[], &[], "", "こんにちは")[0]["content"].as_str().unwrap().contains("English"));
     }
 
     #[test]
@@ -721,7 +950,7 @@ mod tests {
 
     #[test]
     fn sakura_uses_its_own_template() {
-        let m = messages(&cfg("sakura-14b-qwen2.5-v1.0"), &[], &[], "こんにちは");
+        let m = messages(&cfg("sakura-14b-qwen2.5-v1.0"), &[], &[], "", "こんにちは");
         assert_eq!(m[1]["content"], "将下面的日文文本翻译成中文：こんにちは");
     }
 }

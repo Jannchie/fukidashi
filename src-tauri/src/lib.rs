@@ -84,20 +84,26 @@ fn glossary_text(games: State<'_, Games>, path: String) -> String {
 
 /// 保存用语集；是正连着的游戏就立刻用上。写错的行原样报回去，整份不保存
 #[tauri::command]
-fn set_glossary(
-    games: State<'_, Games>,
-    session: State<'_, Session>,
-    translator: State<'_, Translator>,
-    path: String,
-    text: String,
-) -> Result<usize, String> {
+fn set_glossary(games: State<'_, Games>, translator: State<'_, Translator>, path: String, text: String) -> Result<usize, String> {
     let terms = games::parse_glossary(&text)?;
     let n = terms.len();
-    if session.game_path().is_some_and(|p| games::key(&p) == games::key(&path)) {
-        translator.set_glossary(terms.clone());
-    }
+    translator.set_glossary(&path, terms.clone());
     games.set_glossary(&path, terms);
     Ok(n)
+}
+
+/// 某个游戏的剧情笔记
+#[tauri::command]
+fn notes_text(games: State<'_, Games>, path: String) -> String {
+    games.find(&path).map(|g| g.notes).unwrap_or_default()
+}
+
+/// 保存手写或改过的剧情笔记；是正连着的游戏就立刻用上
+#[tauri::command]
+fn set_notes(games: State<'_, Games>, translator: State<'_, Translator>, path: String, text: String) {
+    let text = text.trim().to_string();
+    translator.set_notes(&path, text.clone());
+    games.set_notes(&path, text);
 }
 
 #[tauri::command]
@@ -162,9 +168,17 @@ pub fn run() {
             let db = app.path().app_data_dir().ok().map(|d| d.join("history.db"));
             app.manage(History::open(db.as_deref()));
             let handle = app.handle().clone();
-            app.manage(Translator::new(app.handle().clone(), move |id, text, model| {
-                handle.state::<History>().set_translation(id, text, model)
-            }));
+            let games = app.handle().clone();
+            app.manage(Translator::new(
+                app.handle().clone(),
+                move |id, text, model| handle.state::<History>().set_translation(id, text, model),
+                // 后台整理出的笔记和词条落进 games.json
+                move |game, notes, terms| {
+                    let games = games.state::<Games>();
+                    games.set_notes(game, notes.to_string());
+                    games.add_terms(game, terms)
+                },
+            ));
             furigana::warm_up();
             session::watch_games(app.handle().clone());
             follow::start(app.handle().clone());
@@ -182,6 +196,8 @@ pub fn run() {
             set_translator,
             glossary_text,
             set_glossary,
+            notes_text,
+            set_notes,
             list_models,
             list_games,
             history_page,

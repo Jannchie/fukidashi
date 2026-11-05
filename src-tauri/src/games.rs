@@ -24,6 +24,9 @@ pub struct Game {
     /// 用语集：人名、称呼、专有名词的固定译法
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub glossary: Vec<Term>,
+    /// 剧情笔记：人物、关系、剧情概要。可以手写，开了摘要模型时也会边翻译边更新
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
 }
 
 /// 用语集的一条
@@ -156,6 +159,7 @@ impl Games {
                 auto_attach: true,
                 last_played: now,
                 glossary: vec![],
+                notes: String::new(),
             }),
         }
         self.save(&list);
@@ -167,6 +171,24 @@ impl Games {
 
     pub fn set_glossary(&self, path: &str, terms: Vec<Term>) {
         self.update(path, |g| g.glossary = terms);
+    }
+
+    pub fn set_notes(&self, path: &str, notes: String) {
+        self.update(path, |g| g.notes = notes);
+    }
+
+    /// 补进自动整理出的词条：原词已有的一律不动，用户写的永远优先。返回合并后的整张表
+    pub fn add_terms(&self, path: &str, terms: Vec<Term>) -> Vec<Term> {
+        let mut merged = vec![];
+        self.update(path, |g| {
+            for t in terms {
+                if !g.glossary.iter().any(|old| old.source == t.source) {
+                    g.glossary.push(t);
+                }
+            }
+            merged = g.glossary.clone();
+        });
+        merged
     }
 
     pub fn set_auto(&self, path: &str, on: bool) {
@@ -211,6 +233,16 @@ mod tests {
         assert_eq!(terms[0].line(), "蓮さん->莲小姐 #女主角");
         assert_eq!(terms[1].line(), "炬燵堂->暖桌堂");
         assert_eq!(parse_glossary("a->b\n只有原词\n->b\nc->d").unwrap_err(), "第 2、3 行不是「原词->译词」的格式");
+    }
+
+    #[test]
+    fn auto_terms_never_override_user_terms() {
+        let g = Games::load(None);
+        g.touch("a.exe", "a.exe", None, 1);
+        let t = |s: &str, d: &str| Term { source: s.into(), target: d.into(), note: String::new() };
+        g.set_glossary("a.exe", vec![t("蓮さん", "莲小姐")]);
+        let merged = g.add_terms("a.exe", vec![t("蓮さん", "莲先生"), t("千明", "千明")]);
+        assert_eq!(merged, [t("蓮さん", "莲小姐"), t("千明", "千明")]);
     }
 
     #[test]

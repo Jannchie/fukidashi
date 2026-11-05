@@ -67,6 +67,8 @@ pub enum Event {
     Translation { id: u64, text: Option<String>, error: Option<String>, done: bool },
     /// 连上游戏时先推一页这个游戏以前读过的句子
     Backlog { game: String, page: crate::history::Page },
+    /// 后台总结更新了这个游戏的剧情笔记或用语集，开着的设置面板据此重新读取
+    Notes { game: String },
 }
 
 #[derive(Debug, Clone, Serialize)]

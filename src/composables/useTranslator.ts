@@ -12,6 +12,8 @@ export interface TranslatorConfig {
   target: string
   /** 带上前几句作上下文 */
   context: number
+  /** 边翻译边整理剧情笔记和用语集的通用模型；空字符串表示不整理 */
+  summaryModel: string
 }
 
 /** 常见本地推理服务的默认地址。它们都提供 OpenAI 兼容接口。 */
@@ -30,6 +32,7 @@ const config = persisted<TranslatorConfig>('fukidashi.translator', 'yomu.transla
   apiKey: '',
   target: TARGETS[0],
   context: 3,
+  summaryModel: '',
 })
 
 /** 开着且选了模型才算可用 */

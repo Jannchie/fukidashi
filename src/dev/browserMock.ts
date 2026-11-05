@@ -85,6 +85,7 @@ function play(detail: string, game: string | null) {
 }
 
 let glossary = '蓮さん->莲小姐 #女主角\n炬燵堂->暖桌堂'
+let notes = '千明：男，主角，经营旧书店炬燵堂。\n蓮：女，以妻子身份住进炬燵堂。'
 
 mockIPC(
   (cmd, args) => {
@@ -110,6 +111,10 @@ mockIPC(
         glossary = (args as { text: string }).text
         return glossary.split('\n').filter((l) => l.includes('->')).length
       }
+      case 'notes_text': return notes
+      case 'set_notes':
+        notes = (args as { text: string }).text
+        return
       case 'stop':
         clearInterval(timer)
         emit('fukidashi://event', { kind: 'status', connected: false, detail: '已停止' })

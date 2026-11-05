@@ -73,6 +73,8 @@ type FukidashiEvent =
   | { kind: 'status'; connected: boolean; detail: string }
   | { kind: 'translation'; id: number; text: string | null; error: string | null; done: boolean }
   | { kind: 'backlog'; game: string; page: HistoryPage }
+  /** 后台整理更新了剧情笔记或用语集（翻译设置面板自己监听） */
+  | { kind: 'notes'; game: string }
 
 interface SessionInfo {
   connected: boolean
