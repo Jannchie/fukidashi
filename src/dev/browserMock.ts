@@ -55,20 +55,28 @@ function page(before: number | null, limit: number) {
   }
 }
 
-function play(detail: string, game: string | null) {
-  clearInterval(timer)
-  if (game) emit('fukidashi://event', { kind: 'backlog', game, page: page(null, 200) })
-  emit('fukidashi://event', { kind: 'status', connected: true, detail })
+let pinned: string | null = null
+let speaker: string | null = null
+
+function emitThreads() {
   emit('fukidashi://event', {
     kind: 'threads',
-    active: 'k1',
-    pinned: null,
+    active: pinned ?? 'k1',
+    pinned,
+    speaker,
     warmingUp: false,
     threads: [
       { key: 'k1', name: 'krkrz2', hcode: 'HQX-C@20DA90', sample: LINES[0][0], count: 42, uniqueCount: 40, avgLen: 18, kanaRatio: 0.62, score: 84, perGlyph: false },
       { key: 'k2', name: 'EmbedKrkrZ', hcode: 'ENHVXN-8@29EF3', sample: '千明', count: 40, uniqueCount: 3, avgLen: 2, kanaRatio: 0, score: 21, perGlyph: false },
     ],
   })
+}
+
+function play(detail: string, game: string | null) {
+  clearInterval(timer)
+  if (game) emit('fukidashi://event', { kind: 'backlog', game, page: page(null, 200) })
+  emit('fukidashi://event', { kind: 'status', connected: true, detail })
+  emitThreads()
   let i = 0
   const next = () => {
     const [text, ruby, tr] = LINES[i++ % LINES.length]
@@ -115,6 +123,14 @@ mockIPC(
       case 'set_notes':
         notes = (args as { text: string }).text
         return
+      case 'pin_thread':
+        pinned = (args as { key: string | null }).key
+        if (pinned && pinned === speaker) speaker = null
+        return emitThreads()
+      case 'pin_speaker':
+        speaker = (args as { key: string | null }).key
+        if (speaker && speaker === pinned) pinned = null
+        return emitThreads()
       case 'stop':
         clearInterval(timer)
         emit('fukidashi://event', { kind: 'status', connected: false, detail: '已停止' })

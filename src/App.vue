@@ -25,6 +25,7 @@ const {
   activeKey,
   activeThread,
   pinnedKey,
+  speakerKey,
   connected,
   warmingUp,
   detail,
@@ -36,6 +37,7 @@ const {
   startReplay,
   stop,
   pin,
+  pinSpeaker,
   hasOlder,
   loadOlder,
 } = useFukidashi()
@@ -168,8 +170,8 @@ async function onDemo() {
 
     <ThreadPicker v-if="connected || threads.length"
                   :threads="threads" :active-key="activeKey"
-                  :pinned-key="pinnedKey" :active-thread="activeThread"
-                  @pin="pin" />
+                  :pinned-key="pinnedKey" :speaker-key="speakerKey" :active-thread="activeThread"
+                  @pin="pin" @speaker="pinSpeaker" />
 
     <ProcessPicker v-if="showPicker" :list="listProcesses" :status="hookStatus"
                    @attach="onAttach" @demo="onDemo" @close="showPicker = false" />

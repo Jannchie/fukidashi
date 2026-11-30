@@ -59,7 +59,14 @@ pub enum Event {
     /// 新的一句正文（只有被选中的那一路才会产生）
     Sentence(Sentence),
     /// 线程统计刷新
-    Threads { threads: Vec<ThreadStat>, active: Option<String>, pinned: Option<String>, warming_up: bool },
+    /// `speaker` 是选作人名来源的那一路
+    Threads {
+        threads: Vec<ThreadStat>,
+        active: Option<String>,
+        pinned: Option<String>,
+        speaker: Option<String>,
+        warming_up: bool,
+    },
     /// 连接状态变化
     Status { connected: bool, detail: String },
     /// 某一句的译文（或失败原因），按 id 对上 Sentence。

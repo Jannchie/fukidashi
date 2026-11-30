@@ -17,6 +17,9 @@ pub struct Game {
     /// 手动锁定过的钩子；None 表示交给自动选择
     #[serde(default)]
     pub hcode: Option<String>,
+    /// 选作人名来源的钩子；名字框和台词分开输出的游戏才用得上
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_hcode: Option<String>,
     /// 检测到游戏启动时自动连接
     #[serde(default = "yes")]
     pub auto_attach: bool,
@@ -156,6 +159,7 @@ impl Games {
                 name: name.to_string(),
                 title,
                 hcode: None,
+                speaker_hcode: None,
                 auto_attach: true,
                 last_played: now,
                 glossary: vec![],
@@ -167,6 +171,10 @@ impl Games {
 
     pub fn set_hcode(&self, path: &str, hcode: Option<String>) {
         self.update(path, |g| g.hcode = hcode);
+    }
+
+    pub fn set_speaker_hcode(&self, path: &str, hcode: Option<String>) {
+        self.update(path, |g| g.speaker_hcode = hcode);
     }
 
     pub fn set_glossary(&self, path: &str, terms: Vec<Term>) {

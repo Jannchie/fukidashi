@@ -1,17 +1,21 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import type { ThreadStat } from '../composables/useFukidashi'
 import { JIcon } from '@jannchie/icons-vue'
-import { IconChevronUp, IconPin, IconPinOff } from '@jannchie/icons'
+import { IconChevronUp, IconPin, IconPinOff, IconUser } from '@jannchie/icons'
 
-defineProps<{
+const props = defineProps<{
   threads: ThreadStat[]
   activeKey: string | null
   pinnedKey: string | null
+  /** 人名来源；它的名字会拼到台词前面 */
+  speakerKey: string | null
   activeThread: ThreadStat | null
 }>()
 
-const emit = defineEmits<{ pin: [key: string | null] }>()
+const emit = defineEmits<{ pin: [key: string | null]; speaker: [key: string | null] }>()
+
+const speakerThread = computed(() => props.threads.find((t) => t.key === props.speakerKey) ?? null)
 
 const open = ref(false)
 
@@ -34,6 +38,9 @@ function tier(score: number) {
         <span class="fn">{{ activeThread.name || '未知钩子' }}</span>
         <span class="dot" :class="tier(activeThread.score)" aria-hidden="true"></span>
         <span class="score">{{ Math.round(activeThread.score) }}</span>
+        <span v-if="speakerThread" class="speaker-chip">
+          <JIcon :icon="IconUser" :size="12" aria-label="人名来源" />{{ speakerThread.sample || speakerThread.name }}
+        </span>
       </template>
       <template v-else>
         <span class="mode">来源</span>
@@ -46,15 +53,18 @@ function tier(score: number) {
     <div v-if="open" class="list">
       <p class="tip">
         自动选择按假名占比、句长、重复率打分。选错了就手动锁定一路。
+        名字框和台词分开的游戏，把只出人名的那一路设为「人名」，名字会拼到台词前面一起翻译。
       </p>
 
-      <button v-for="t in threads" :key="t.key" class="item"
-              :class="{ on: t.key === activeKey }"
+      <div v-for="t in threads" :key="t.key" class="row"
+           :class="{ on: t.key === activeKey, named: t.key === speakerKey }">
+      <button class="item"
               @click="emit('pin', t.key === pinnedKey ? null : t.key)">
         <span class="dot" :class="tier(t.score)" aria-hidden="true"></span>
         <span class="meta">
           <span class="fn">{{ t.name || '未知' }}</span>
           <span class="tags">
+            <span v-if="t.key === speakerKey" class="tag name-tag">人名</span>
             <span v-if="t.perGlyph" class="tag">逐字</span>
             <span class="tag">{{ t.count }} 行</span>
             <span class="tag">均 {{ Math.round(t.avgLen) }} 字</span>
@@ -67,6 +77,13 @@ function tier(score: number) {
           <JIcon v-if="t.key === pinnedKey" class="lock" :icon="IconPin" :size="13" aria-label="已锁定" />
         </span>
       </button>
+      <button class="as-name" :class="{ active: t.key === speakerKey }"
+              :aria-pressed="t.key === speakerKey"
+              :data-tip="t.key === speakerKey ? '不再作为人名' : '设为人名来源'"
+              @click="emit('speaker', t.key === speakerKey ? null : t.key)">
+        <JIcon :icon="IconUser" :size="13" aria-hidden="true" />人名
+      </button>
+      </div>
 
       <p v-if="!threads.length" class="tip center">还没有收到任何文本</p>
 
@@ -99,7 +116,8 @@ function tier(score: number) {
 .bar > * {
   flex: none;
 }
-.bar > .fn {
+.bar > .fn,
+.bar > .speaker-chip {
   flex: 0 1 auto;
   min-width: 0;
 }
@@ -185,25 +203,67 @@ function tier(score: number) {
   padding: 12px 0;
 }
 
+.row {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--line-soft);
+}
+.row:last-of-type {
+  border-bottom: 0;
+}
+.row.on {
+  background: var(--accent-soft);
+}
+
 .item {
   display: flex;
   gap: 10px;
   align-items: flex-start;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   padding: 8px 8px;
   text-align: left;
-  border-bottom: 1px solid var(--line-soft);
   border-radius: 0;
 }
-.item:last-of-type {
-  border-bottom: 0;
-}
-.item:hover {
+.row:not(.on):has(.item:hover) {
   background: var(--hover);
 }
-.item.on,
-.item.on:hover {
+
+.as-name {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  align-self: center;
+  margin-right: 4px;
+  padding: 3px 7px;
+  font-size: 11px;
+  color: var(--muted);
+  border-radius: 4px;
+}
+.as-name:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
+.as-name.active {
+  color: var(--accent);
   background: var(--accent-soft);
+}
+
+.name-tag {
+  color: var(--accent);
+}
+
+.speaker-chip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--f-jp);
+  font-size: 11.5px;
+  color: var(--ink-soft);
 }
 .item .dot {
   margin-top: 6px;
@@ -232,7 +292,7 @@ function tier(score: number) {
   border-radius: 3px;
   font-variant-numeric: tabular-nums;
 }
-.item.on .tag {
+.row.on .tag {
   background: color-mix(in srgb, var(--surface) 60%, transparent);
 }
 

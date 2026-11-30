@@ -125,6 +125,18 @@ impl Session {
         inner.pipeline.pin(key);
         if let Some((_, path)) = &inner.game {
             games.set_hcode(path, inner.pipeline.pinned_hcode());
+            games.set_speaker_hcode(path, inner.pipeline.speaker_hcode());
+        }
+        inner.pipeline.snapshot()
+    }
+
+    /// 指定人名来源（None 不拼人名），同样记到游戏上
+    pub fn pin_speaker(&self, games: &Games, key: Option<String>) -> Event {
+        let mut inner = self.inner.lock().unwrap();
+        inner.pipeline.pin_speaker(key);
+        if let Some((_, path)) = &inner.game {
+            games.set_hcode(path, inner.pipeline.pinned_hcode());
+            games.set_speaker_hcode(path, inner.pipeline.speaker_hcode());
         }
         inner.pipeline.snapshot()
     }
@@ -256,7 +268,9 @@ pub fn attach(app: &AppHandle, pid: u32, name: &str, path: &str, title: Option<S
 
     let games = app.state::<Games>();
     let label = title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| name.to_string());
-    let remembered = games.find(path).and_then(|g| g.hcode);
+    let saved = games.find(path);
+    let remembered = saved.as_ref().and_then(|g| g.hcode.clone());
+    let remembered_speaker = saved.and_then(|g| g.speaker_hcode);
     games.touch(path, name, title, now_ms());
 
     let src = LunaHookSource { dir, pid, is64 };
@@ -266,6 +280,7 @@ pub fn attach(app: &AppHandle, pid: u32, name: &str, path: &str, title: Option<S
     let mut inner = session.inner.lock().unwrap();
     inner.suppressed = None;
     inner.pipeline.prefer(remembered);
+    inner.pipeline.prefer_speaker(remembered_speaker);
     Ok(())
 }
 

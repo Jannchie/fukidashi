@@ -69,7 +69,7 @@ export interface HookStatus {
 
 type FukidashiEvent =
   | ({ kind: 'sentence' } & Sentence)
-  | { kind: 'threads'; threads: ThreadStat[]; active: string | null; pinned: string | null; warmingUp: boolean }
+  | { kind: 'threads'; threads: ThreadStat[]; active: string | null; pinned: string | null; speaker: string | null; warmingUp: boolean }
   | { kind: 'status'; connected: boolean; detail: string }
   | { kind: 'translation'; id: number; text: string | null; error: string | null; done: boolean }
   | { kind: 'backlog'; game: string; page: HistoryPage }
@@ -106,6 +106,8 @@ const threads = shallowRef<ThreadStat[]>([])
 const activeKey = ref<string | null>(null)
 /** 锁定的来源（手动锁定，或按上次的选择自动锁定）。null 表示交给自动选择。 */
 const pinnedKey = ref<string | null>(null)
+/** 人名来源：名字框单独输出的游戏，这一路的名字会拼到台词前面。null 表示不拼 */
+const speakerKey = ref<string | null>(null)
 const connected = ref(false)
 const warmingUp = ref(false)
 const detail = ref('未连接')
@@ -176,6 +178,7 @@ export function useFukidashi() {
           threads.value = p.threads
           activeKey.value = p.active
           pinnedKey.value = p.pinned
+          speakerKey.value = p.speaker
           warmingUp.value = p.warmingUp
           break
         case 'status':
@@ -215,6 +218,7 @@ export function useFukidashi() {
     threads.value = []
     activeKey.value = null
     pinnedKey.value = null
+    speakerKey.value = null
     warmingUp.value = false
     lastError.value = ''
   }
@@ -279,6 +283,8 @@ export function useFukidashi() {
 
   const pin = (key: string | null) => guard(() => invoke('pin_thread', { key }))
 
+  const pinSpeaker = (key: string | null) => guard(() => invoke('pin_speaker', { key }))
+
   return {
     sentences,
     translations,
@@ -286,6 +292,7 @@ export function useFukidashi() {
     activeKey,
     activeThread,
     pinnedKey,
+    speakerKey,
     connected,
     warmingUp,
     detail,
@@ -300,6 +307,7 @@ export function useFukidashi() {
     startReplay,
     stop,
     pin,
+    pinSpeaker,
     hasOlder,
     loadOlder,
     /** 当前游戏（exe 路径）；演示模式和未连接时为 null */

@@ -2,6 +2,11 @@ use crate::backlog::Backlog;
 use crate::model::{Event, HookLine, ThreadStat};
 use crate::normalize::{collapse_repeats, has_japanese, kana_ratio};
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+/// 人名来源的一行要在这么久之内接上正文，才算这一句的说话人。
+/// 名字框通常和台词同一帧画出、甚至先画；隔太久的多半是上一句残留的
+const SPEAKER_WINDOW: Duration = Duration::from_secs(2);
 
 /// 单路来源的累积状态。
 struct ThreadState {
@@ -175,6 +180,14 @@ pub struct Pipeline {
     prefer: Option<String>,
     /// 挡住打开 backlog / 快进时重绘出来的旧句子
     backlog: Backlog,
+    /// 人名来源：有些引擎把名字框和台词分开画，这一路只出名字，拼到下一句正文前面
+    speaker: Option<String>,
+    /// 上次为这个游戏选过的人名来源 H-code，出现时自动选上
+    speaker_prefer: Option<String>,
+    /// 人名来源最近送来、还没用掉的名字
+    pending_name: Option<(String, Instant)>,
+    /// 上一句正文（拼人名之前），用来认出钩子对同一句的重复触发
+    last_body: String,
 }
 
 impl Default for Pipeline {
@@ -192,6 +205,10 @@ impl Pipeline {
             total_lines: 0,
             prefer: None,
             backlog: Backlog::default(),
+            speaker: None,
+            speaker_prefer: None,
+            pending_name: None,
+            last_body: String::new(),
         }
     }
 
@@ -205,7 +222,30 @@ impl Pipeline {
     }
 
     pub fn pin(&mut self, key: Option<String>) {
+        // 正文和人名不能是同一路
+        if key.is_some() && key == self.speaker {
+            self.speaker = None;
+        }
         self.pinned = key;
+    }
+
+    pub fn prefer_speaker(&mut self, hcode: Option<String>) {
+        self.speaker_prefer = hcode;
+    }
+
+    /// 指定人名来源；None 表示不拼人名
+    pub fn pin_speaker(&mut self, key: Option<String>) {
+        if key.is_some() && key == self.pinned {
+            self.pinned = None;
+        }
+        self.speaker = key;
+        self.pending_name = None;
+    }
+
+    /// 人名来源的 H-code，用来记进游戏记录
+    pub fn speaker_hcode(&self) -> Option<String> {
+        let key = self.speaker.as_ref()?;
+        self.threads.get(key).map(|t| t.hcode.clone()).filter(|h| !h.is_empty())
     }
 
     /// 当前锁定那一路的 H-code，用来记进游戏记录
@@ -226,6 +266,10 @@ impl Pipeline {
         self.auto = None;
         self.total_lines = 0;
         self.backlog = Backlog::default();
+        self.speaker = None;
+        self.speaker_prefer = None;
+        self.pending_name = None;
+        self.last_body.clear();
     }
 
     /// 预热是否还在进行。界面可以据此显示"正在识别来源…"而不是空白。
@@ -241,7 +285,20 @@ impl Pipeline {
     /// 而单元测试只断言返回值为真，完全看不出来。把处理结果本身作为返回值，
     /// 调用方就没有拿到未处理文本的机会了。
     pub fn feed(&mut self, line: &HookLine) -> Vec<String> {
-        if self.pinned.is_none() && self.prefer.as_deref().is_some_and(|h| h == line.hcode) {
+        self.feed_at(line, Instant::now())
+    }
+
+    fn feed_at(&mut self, line: &HookLine, now: Instant) -> Vec<String> {
+        if self.speaker.is_none()
+            && self.pinned.as_ref() != Some(&line.key)
+            && self.speaker_prefer.as_deref().is_some_and(|h| h == line.hcode)
+        {
+            self.speaker = Some(line.key.clone());
+        }
+        if self.pinned.is_none()
+            && self.speaker.as_ref() != Some(&line.key)
+            && self.prefer.as_deref().is_some_and(|h| h == line.hcode)
+        {
             self.pinned = Some(line.key.clone());
         }
         match self.threads.get_mut(&line.key) {
@@ -256,6 +313,12 @@ impl Pipeline {
 
         self.recompute_auto();
 
+        if self.speaker.as_ref() == Some(&line.key) {
+            let name = collapse_repeats(line.text.trim());
+            self.pending_name = clean_name(&name).map(|n| (n, now));
+            return vec![];
+        }
+
         if self.active() != Some(&line.key) {
             return vec![];
         }
@@ -265,7 +328,17 @@ impl Pipeline {
         if text.is_empty() {
             return vec![];
         }
-        self.backlog.accept(text, std::time::Instant::now())
+        // 同一句被钩子触发了两遍：名字第一遍已经用掉了，拼不上同样的人名，backlog 会认不出来，这里先挡掉
+        if text == self.last_body {
+            return vec![];
+        }
+        self.last_body = text.to_string();
+        let name = self.pending_name.take().filter(|(_, at)| now.duration_since(*at) < SPEAKER_WINDOW);
+        let text = match name {
+            Some((name, _)) => with_speaker(&name, text),
+            None => text.to_string(),
+        };
+        self.backlog.accept(&text, now)
     }
 
     /// 重新计算自动选择的来源。
@@ -280,6 +353,9 @@ impl Pipeline {
 
         let mut best: Option<(&String, f32)> = None;
         for (k, st) in &self.threads {
+            if self.speaker.as_ref() == Some(k) {
+                continue;
+            }
             let sc = score_from(st.score_input());
             if best.as_ref().is_none_or(|(_, b)| sc > *b) {
                 best = Some((k, sc));
@@ -313,8 +389,38 @@ impl Pipeline {
             threads,
             active: self.active().cloned(),
             pinned: self.pinned.clone(),
+            speaker: self.speaker.clone(),
             warming_up: self.warming_up(),
         }
+    }
+}
+
+/// 名字框里的一行收拾成人名；不像名字的（太长、带句读）返回 None
+fn clean_name(raw: &str) -> Option<String> {
+    const BRACKETS: &[(char, char)] = &[('【', '】'), ('［', '］'), ('[', ']'), ('〈', '〉'), ('《', '》')];
+    let mut s = raw.trim();
+    for &(l, r) in BRACKETS {
+        if let Some(inner) = s.strip_prefix(l).and_then(|x| x.strip_suffix(r)) {
+            s = inner.trim();
+        }
+    }
+    let s = s.trim_end_matches(['：', ':']).trim();
+    let fine = !s.is_empty()
+        && s.chars().count() <= 16
+        && !s.contains(['。', '、', '「', '」', '『', '』', '！', '？', '\n']);
+    fine.then(|| s.to_string())
+}
+
+/// 拼成 `名「台词」`：这是视觉小说文本最常见的写法，翻译模型的提示词和译文的引号修复都按它来
+fn with_speaker(name: &str, text: &str) -> String {
+    // 钩子本身已经带了名字的，不再拼一次
+    if text.starts_with(name) {
+        return text.to_string();
+    }
+    if text.starts_with(['「', '『', '（', '(', '“']) {
+        format!("{name}{text}")
+    } else {
+        format!("{name}「{text}」")
     }
 }
 
@@ -418,5 +524,46 @@ mod tests {
 
         p.reset();
         assert!(p.pinned.is_none() && p.prefer.is_none());
+    }
+
+    #[test]
+    fn speaker_line_is_prefixed_to_the_next_sentence() {
+        let mut p = Pipeline::new();
+        p.pin(Some("text".into()));
+        p.pin_speaker(Some("name".into()));
+        let t0 = Instant::now();
+        assert!(p.feed_at(&line("name", "【千明】"), t0).is_empty(), "人名本身不成句");
+        assert_eq!(p.feed_at(&line("text", "「行こうか」"), t0), ["千明「行こうか」"]);
+        // 名字用掉了：接着的旁白不带人名
+        assert_eq!(p.feed_at(&line("text", "外は雨だった。"), t0), ["外は雨だった。"]);
+        // 台词不带引号的补上「」
+        p.feed_at(&line("name", "蓮"), t0);
+        assert_eq!(p.feed_at(&line("text", "はい"), t0), ["蓮「はい」"]);
+        // 同一句重复触发，名字已经用掉了也不能当成新句
+        assert!(p.feed_at(&line("text", "はい"), t0).is_empty());
+        // 隔太久的名字不算
+        p.feed_at(&line("name", "蓮"), t0);
+        let late = t0 + SPEAKER_WINDOW + Duration::from_millis(1);
+        assert_eq!(p.feed_at(&line("text", "雨の音がする。"), late), ["雨の音がする。"]);
+    }
+
+    #[test]
+    fn speaker_and_text_are_never_the_same_source() {
+        let mut p = Pipeline::new();
+        p.pin(Some("a".into()));
+        p.pin_speaker(Some("a".into()));
+        assert!(p.pinned.is_none());
+        p.pin(Some("a".into()));
+        assert!(p.speaker.is_none());
+    }
+
+    #[test]
+    fn names_are_cleaned() {
+        assert_eq!(clean_name("［ 千明 ］").as_deref(), Some("千明"));
+        assert_eq!(clean_name("蓮：").as_deref(), Some("蓮"));
+        assert_eq!(clean_name("").as_deref(), None);
+        assert_eq!(clean_name("これは名前じゃない文です。").as_deref(), None);
+        assert_eq!(with_speaker("千明", "千明「よし」"), "千明「よし」");
+        assert_eq!(with_speaker("千明", "（まだか）"), "千明（まだか）");
     }
 }

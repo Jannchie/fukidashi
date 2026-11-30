@@ -142,6 +142,12 @@ fn pin_thread(app: AppHandle, session: State<'_, Session>, games: State<'_, Game
     emit(&app, session.pin(&games, key));
 }
 
+/// 指定人名来源：名字框和台词分开输出的游戏，把这一路的名字拼到台词前面；传 None 取消
+#[tauri::command]
+fn pin_speaker(app: AppHandle, session: State<'_, Session>, games: State<'_, Games>, key: Option<String>) {
+    emit(&app, session.pin_speaker(&games, key));
+}
+
 /// 叠加模式开关；`hot` 是开着时仍要接收鼠标的把手区域（窗口内 CSS 像素）
 #[tauri::command]
 fn set_overlay(app: AppHandle, on: bool, hot: Vec<overlay::Rect>) {
@@ -192,6 +198,7 @@ pub fn run() {
             start_replay,
             stop,
             pin_thread,
+            pin_speaker,
             session_info,
             set_translator,
             glossary_text,
