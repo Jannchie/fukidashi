@@ -171,11 +171,9 @@ onMounted(async () => {
 <template>
   <Modal title="连接到游戏" @close="emit('close')">
 
-      <!-- 就位时这里只是一行状态，用户不需要做任何事 -->
-      <p v-if="hook" class="bundle" :class="{ bad: !hook.ok }">
-        <span class="chip" :class="hook.ok ? 'ok' : 'warn'">{{ hook.ok ? '内置' : '缺失' }}</span>
-        <template v-if="hook.ok">LunaHook {{ hook.text }} · 按游戏位数自动选择 32/64 位</template>
-        <template v-else>{{ hook.text }}</template>
+      <!-- 只在钩子文件缺失时出现：就位时用户什么也不用做，版本号在「关于」里 -->
+      <p v-if="hook && !hook.ok" class="bundle">
+        <span class="chip warn">缺失</span>{{ hook.text }}
       </p>
 
       <div class="field grow">
@@ -194,7 +192,7 @@ onMounted(async () => {
           </span>
         </div>
         <input id="q" ref="searchEl" v-model="query" spellcheck="false"
-               placeholder="搜索窗口标题、程序名或路径 · ↑↓ 选择 · Enter 连接" @keydown="onKey" />
+               placeholder="窗口标题 / 程序名 / 路径" @keydown="onKey" />
 
         <ul ref="listEl" class="list">
           <li v-for="p in filtered" :key="p.pid">
@@ -225,7 +223,7 @@ onMounted(async () => {
               没有匹配的窗口，
               <button class="link" @click="showAll = true">在全部进程里有 {{ hiddenMatches }} 个匹配</button>
             </template>
-            <template v-else-if="!showAll && !query_">没有找到带窗口的程序，先把游戏打开再刷新</template>
+            <template v-else-if="!showAll && !query_">没有带窗口的程序</template>
             <template v-else>没有匹配的进程</template>
           </li>
         </ul>
@@ -233,7 +231,6 @@ onMounted(async () => {
           <button class="games-bar" :aria-expanded="showGames" @click="showGames = !showGames">
             <JIcon :icon="IconHistory" :size="14" />
             <span>玩过的游戏 · {{ games.length }}</span>
-            <span class="games-note">开着自动连接的，一启动就会连上</span>
             <JIcon class="caret" :class="{ up: showGames }" :icon="IconChevronDown" :size="14" />
           </button>
           <ul v-if="showGames" class="games-list">
@@ -263,7 +260,7 @@ onMounted(async () => {
 
       <template #footer>
         <button class="link" @click="emit('demo')">
-          <JIcon :icon="IconPlay" :size="13" />没有游戏？先看演示
+          <JIcon :icon="IconPlay" :size="13" />查看演示
         </button>
         <button class="primary" :disabled="!selected || !hook?.ok" @click="confirm">
           <JIcon :icon="IconPlug" />连接
@@ -282,15 +279,12 @@ onMounted(async () => {
   padding: 8px 10px;
   font-size: 11.5px;
   line-height: 1.6;
-  color: var(--muted);
+  color: var(--ink-soft);
   background: var(--surface-2);
-  border: 1px solid var(--line-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
   border-radius: var(--r);
 }
-.bundle.bad {
-  color: var(--ink-soft);
-  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
-}
+
 
 .field.grow {
   flex: 1;
@@ -412,14 +406,8 @@ onMounted(async () => {
 .games-bar:hover {
   background: var(--hover);
 }
-.games-note {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--muted);
-  font-size: 11px;
+.games-bar .caret {
+  margin-left: auto;
 }
 .caret {
   flex: none;

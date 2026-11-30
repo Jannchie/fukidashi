@@ -25,7 +25,7 @@ const state = computed(() => {
     case 'checking': return '正在检查…'
     case 'latest': return '已是最新版本'
     case 'available': return `发现新版本 v${updater.available.value?.version}`
-    case 'failed': return '检查失败，请确认网络可以访问 GitHub'
+    case 'failed': return '无法访问 GitHub'
     default: return ''
   }
 })
@@ -48,12 +48,11 @@ const state = computed(() => {
     <p v-if="updater.error.value" class="hint err" role="alert">{{ updater.error.value }}</p>
 
     <template #footer>
-      <span class="hint">新版本发布在 GitHub Releases</span>
-      <button v-if="updater.status.value === 'available'" class="primary"
+      <button v-if="updater.status.value === 'available'" class="primary end"
               :disabled="updater.progress.value !== null" @click="updater.install">
         <JIcon :icon="IconCloudDownload" :size="13" />更新并重启
       </button>
-      <button v-else class="primary" :disabled="updater.status.value === 'checking'" @click="updater.checkNow">
+      <button v-else class="primary end" :disabled="updater.status.value === 'checking'" @click="updater.checkNow">
         <JIcon :icon="IconRefresh" :size="13" />检查更新
       </button>
     </template>
@@ -61,6 +60,10 @@ const state = computed(() => {
 </template>
 
 <style scoped>
+.end {
+  margin-left: auto;
+}
+
 .rows {
   display: flex;
   flex-direction: column;

@@ -51,11 +51,6 @@ function tier(score: number) {
     </button>
 
     <div v-if="open" class="list">
-      <p class="tip">
-        自动选择按假名占比、句长、重复率打分。选错了就手动锁定一路。
-        名字框和台词分开的游戏，把只出人名的那一路设为「人名」，名字会拼到台词前面一起翻译。
-      </p>
-
       <div v-for="t in threads" :key="t.key" class="row"
            :class="{ on: t.key === activeKey, named: t.key === speakerKey }">
       <button class="item"

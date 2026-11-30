@@ -145,7 +145,7 @@ function jumpToLatest() {
   <div class="stream">
     <div ref="scroller" class="scroller" :style="{ '--fs': `${prefs.fontSize}px` }" @scroll.passive="onScroll">
       <div ref="content" class="col">
-        <p v-if="hasOlder" class="older">往上翻加载更早的记录…</p>
+        <p v-if="hasOlder" class="older">更早的记录…</p>
         <template v-for="(s, i) in sentences" :key="s.id">
           <p v-if="dividers[i]" class="when"><span>{{ dividers[i] }}</span></p>
           <SentenceEntry :s="s" :tr="translations[s.id]" :latest="i === sentences.length - 1"
@@ -155,14 +155,8 @@ function jumpToLatest() {
 
       <div v-if="!sentences.length && connected" class="idle">
         <span class="pulse" aria-hidden="true"></span>
-        <p v-if="warmingUp">
-          正在识别文本来源……<br />
-          <span class="hint">先多看几句再下结论，免得选错</span>
-        </p>
-        <p v-else>
-          正在等待文本……<br />
-          <span class="hint">在游戏里推进一句对话</span>
-        </p>
+        <p v-if="warmingUp">正在识别文本来源……</p>
+        <p v-else>正在等待文本……</p>
       </div>
     </div>
 
@@ -238,11 +232,6 @@ function jumpToLatest() {
 .idle p {
   margin: 0;
   line-height: 1.9;
-}
-
-.hint {
-  font-size: 12px;
-  opacity: 0.75;
 }
 
 .pulse {

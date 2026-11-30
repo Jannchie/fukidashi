@@ -68,6 +68,12 @@ const models = ref<string[]>([])
 const loading = ref(false)
 const error = ref('')
 
+/** 与 translate.rs 的 Template::for_config 一致：Sakura / GalTransl 译简中时用固定格式，不附带剧情笔记 */
+const sakura = computed(() => {
+  const m = config.value.model.toLowerCase()
+  return (m.includes('sakura') || m.includes('galtransl')) && config.value.target === '简体中文'
+})
+
 const preset = computed(() => PRESETS.find((p) => p.url === config.value.baseUrl)?.label ?? '')
 
 async function refresh() {
@@ -120,7 +126,7 @@ onMounted(() => {
         </span>
       </div>
       <input id="svc" v-model.trim="config.baseUrl" spellcheck="false"
-             placeholder="OpenAI 兼容接口地址，如 http://127.0.0.1:11434/v1" />
+             placeholder="http://127.0.0.1:11434/v1" />
     </div>
 
     <div class="field">
@@ -173,36 +179,25 @@ onMounted(() => {
         <span v-if="gameName" class="game" :title="game ?? ''">{{ gameName }}</span>
       </div>
       <textarea id="notes" v-model="notes.text.value" rows="5" :disabled="!game"
-                :placeholder="game ? '人物的性别、身份、关系、称呼，剧情概要。可以手写；选了整理模型后也会边翻译边更新' : '连上游戏后可以为它编辑剧情笔记'" />
+                :placeholder="game ? '蓮：女，以妻子身份住进炬燵堂。' : '连上游戏后可以为它编辑剧情笔记'" />
+      <p v-if="sakura && game" class="hint">Sakura 系列不使用剧情笔记</p>
       <p v-if="notes.note.value" class="hint" :class="{ bad: notes.bad.value }">{{ notes.note.value }}</p>
     </div>
 
     <div class="field">
       <div class="label-row">
-        <label for="glossary">用语集</label>
+        <label for="glossary">用语集 <span class="format">原词->译词 #备注</span></label>
         <span v-if="gameName" class="game" :title="game ?? ''">{{ gameName }}</span>
       </div>
       <textarea id="glossary" v-model="glossary.text.value" rows="5" spellcheck="false" :disabled="!game"
-                :placeholder="game ? '一行一条：原词->译词 #备注（备注可省略）\n蓮さん->莲小姐 #女主角\n炬燵堂->暖桌堂' : '连上游戏后可以为它编辑用语集'" />
+                :placeholder="game ? '蓮さん->莲小姐 #女主角\n炬燵堂->暖桌堂' : '连上游戏后可以为它编辑用语集'" />
       <p v-if="glossary.note.value" class="hint" :class="{ bad: glossary.bad.value }">{{ glossary.note.value }}</p>
     </div>
 
     <div class="field">
-      <label for="key">API Key</label>
-      <input id="key" v-model.trim="config.apiKey" type="password" spellcheck="false"
-             placeholder="本地服务留空即可" />
+      <label for="key">API Key <span class="format">可选</span></label>
+      <input id="key" v-model.trim="config.apiKey" type="password" spellcheck="false" />
     </div>
-
-    <p class="hint">
-      模型由 Ollama / LM Studio / llama.cpp 等服务运行，Fukidashi 只负责发请求。
-      日译中推荐 Sakura-GalTransl（专为 galgame 训练），Sakura / GalTransl / PLaMo 3 Translate 会按模型名自动套用各自的提示词格式。
-      上下文句数指每次翻译附带的前文译文句数，用于保持人名与称呼一致；译文中混入前文内容时，可调小或设为 0。
-      重新连上游戏时，会接着用上次同一模型翻过的句子作上下文。
-      用语集按游戏分开保存，每句只附带原文里出现的词条，用来固定人名、称呼和专有名词的译法。
-      剧情笔记会提供给 PLaMo 和通用模型，Sakura 系列的提示词格式是固定的，不附带。
-      选了剧情整理模型（如 Qwen3 等通用模型）后，每翻 30 句在后台更新一次笔记，并把新出现的人名补进用语集，已有的词条不会被改动。
-      整理模型越大越准，小模型可能写错人物信息，请留意笔记内容。
-    </p>
   </Modal>
 </template>
 
@@ -236,6 +231,12 @@ onMounted(() => {
 
 .bad {
   color: var(--danger);
+}
+
+.format {
+  margin-left: 6px;
+  font-weight: 400;
+  color: var(--muted);
 }
 
 .game {

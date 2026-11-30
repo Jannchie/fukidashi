@@ -118,7 +118,7 @@ async function onDemo() {
       </button>
 
       <div class="anchor" data-no-drag>
-        <button class="ibtn" :class="{ on: showReader }" data-tip="阅读设置：字号、振假名、译文"
+        <button class="ibtn" :class="{ on: showReader }" data-tip="阅读设置"
                 aria-label="阅读设置" :aria-expanded="showReader" @click="showReader = !showReader">
           <JIcon :icon="IconTypography" />
         </button>
@@ -140,11 +140,11 @@ async function onDemo() {
               :aria-pressed="windowMode.prefs.value.pinned" @click="windowMode.togglePin">
         <JIcon :icon="IconPin" />
       </button>
-      <button class="ibtn" data-tip="叠加模式：盖在游戏文本框上，鼠标穿透" aria-label="叠加模式"
+      <button class="ibtn" data-tip="叠加模式 · 鼠标穿透" aria-label="叠加模式"
               @click="windowMode.enterOverlay">
         <JIcon :icon="IconPictureInPicture" />
       </button>
-      <button class="ibtn" data-tip="关于：版本与更新" aria-label="关于" @click="showAbout = true">
+      <button class="ibtn" data-tip="关于" aria-label="关于" @click="showAbout = true">
         <JIcon :icon="IconInfo" />
       </button>
       <WindowControls />
@@ -164,7 +164,7 @@ async function onDemo() {
         <JIcon :icon="IconGamepad" :size="14" />连接到游戏
       </button>
       <button class="link" @click="onDemo">
-        <JIcon :icon="IconPlay" :size="13" />没有游戏在跑？先看演示
+        <JIcon :icon="IconPlay" :size="13" />查看演示
       </button>
     </div>
 
